@@ -387,6 +387,29 @@ static FString DiagBindings()
 	return out;
 }
 
+// [diag] UZDOOM_DUMP_SHADERS=<dir>: write every generated GLSL source to <dir> before it is compiled
+// (#include lines are left as-is; they resolve against wadsrc/static).
+static void DumpShaderSource(const FString& shadername, const char* stage, const FString& code)
+{
+	static const char* dir = getenv("UZDOOM_DUMP_SHADERS");
+	if (!dir || !*dir)
+		return;
+	static int counter = 0;
+	FString name = shadername;
+	for (unsigned i = 0; i < name.Len(); i++)
+	{
+		char c = name[i];
+		if (!isalnum((unsigned char)c) && c != '_' && c != '-') name.LockBuffer()[i] = '_', name.UnlockBuffer();
+	}
+	FString path;
+	path.Format("%s/%03d_%s_%s.glsl", dir, counter++, name.GetChars(), stage);
+	if (FILE* f = fopen(path.GetChars(), "wb"))
+	{
+		fwrite(code.GetChars(), 1, code.Len(), f);
+		fclose(f);
+	}
+}
+
 std::unique_ptr<VulkanShader> VkShaderManager::LoadVertShader(FString shadername, const char *vert_lump, const char *defines)
 {
 	FString code = GetTargetGlslVersion();
@@ -414,6 +437,7 @@ std::unique_ptr<VulkanShader> VkShaderManager::LoadVertShader(FString shadername
 		code << "void main() { uzd_vertex_main(); vFlatDataIndex = uDataIndex; }\n";
 	}
 
+	DumpShaderSource(shadername, "vert", code);
 	return ShaderBuilder()
 		.Type(ShaderType::Vertex)
 		.AddSource(shadername.GetChars(), code.GetChars())
@@ -516,6 +540,7 @@ std::unique_ptr<VulkanShader> VkShaderManager::LoadFragShader(FString shadername
 		code << LoadPrivateShaderLump(light_lump).GetChars();
 	}
 
+	DumpShaderSource(shadername, alphatest ? (gbufferpass ? "frag_gbuf" : "frag") : (gbufferpass ? "frag_nat_gbuf" : "frag_nat"), code);
 	return ShaderBuilder()
 		.Type(ShaderType::Fragment)
 		.AddSource(shadername.GetChars(), code.GetChars())
