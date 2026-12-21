@@ -389,8 +389,9 @@ public:
 
 	GraphicsPipelineBuilder& AddColorBlendAttachment(VkPipelineColorBlendAttachmentState state);
 
-	GraphicsPipelineBuilder& AddVertexShader(VulkanShader *shader);
-	GraphicsPipelineBuilder& AddFragmentShader(VulkanShader *shader);
+	// specialization (optional) must stay valid until Create() is called
+	GraphicsPipelineBuilder& AddVertexShader(VulkanShader *shader, const VkSpecializationInfo* specialization = nullptr);
+	GraphicsPipelineBuilder& AddFragmentShader(VulkanShader *shader, const VkSpecializationInfo* specialization = nullptr);
 
 	GraphicsPipelineBuilder& AddVertexBufferBinding(int index, size_t stride);
 	GraphicsPipelineBuilder& AddVertexAttribute(int location, int binding, VkFormat format, size_t offset);
