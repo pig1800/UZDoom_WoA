@@ -29,7 +29,19 @@
 static std::mutex atomic_lock;
 fluid_mutex_t _atomic_lock = &atomic_lock;
 
-static thread_local std::map<fluid_private_t, void *> private_data;
+// UZDoom: keep the thread_local trivially initialized. A thread_local std::map is constructed (allocating its head
+// node) by the executable's TLS callback on every new thread, including Windows loader worker threads that can run
+// before the statically linked C runtime has initialized its heap -> intermittent startup crash in
+// RtlAllocateHeapFast (seen on Windows ARM64). Create the map on first use instead (it is leaked at thread exit,
+// which only affects the few threads that use fluid_private data).
+static thread_local std::map<fluid_private_t, void *> *private_data = nullptr;
+
+static std::map<fluid_private_t, void *> &get_private_data()
+{
+    if (!private_data)
+        private_data = new std::map<fluid_private_t, void *>();
+    return *private_data;
+}
 
 
 void fluid_msleep(unsigned int msecs)
@@ -250,17 +262,17 @@ void _fluid_private_init(fluid_private_t *priv)
 
 void fluid_private_free(fluid_private_t priv)
 {
-    private_data.erase(priv);
+    get_private_data().erase(priv);
 }
 
 void *fluid_private_get(fluid_private_t priv)
 {
-    return private_data[priv];
+    return get_private_data()[priv];
 }
 
 void fluid_private_set(fluid_private_t priv, void *value)
 {
-    private_data[priv] = value;
+    get_private_data()[priv] = value;
 }
 
 #if HAVE_CXX_FILESYSTEM
