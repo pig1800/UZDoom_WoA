@@ -123,7 +123,7 @@ public:
 	bool FramePipeliningRequested() const;
 
 	// vk_instanceindex (decided at startup): shaders take the per-draw StreamData index from gl_InstanceIndex.
-	// vk_drawbatching: runs of draws that differ only in that index can then go out as one indirect multi-draw.
+	// vk_batchdraws: runs of draws that differ only in that index can then go out as one indirect multi-draw.
 	bool UseInstanceDataIndex() const { return mInstanceDataIndex; }
 
 	// vk_unlitvariants (decided at startup): draws without dynamic lights use pipelines specialized without the light code.

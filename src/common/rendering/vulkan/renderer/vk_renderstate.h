@@ -117,7 +117,7 @@ protected:
 
 	PushConstants mPushConstants = {};
 
-	// Draw batching (vk_drawbatching): consecutive draws that only differ in their StreamData index (passed as
+	// Draw batching (vk_batchdraws): consecutive draws that only differ in their StreamData index (passed as
 	// firstInstance) are queued as indirect draw commands and emitted as one multi-draw when any state changes.
 	void QueueDraw(bool indexed, uint32_t count, uint32_t first, uint32_t instance);
 	uint32_t InstanceIndex() const { return mInstanceDataIndex ? mStreamBufferWriter.DataIndex() : 0; }
