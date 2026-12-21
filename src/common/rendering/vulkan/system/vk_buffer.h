@@ -72,15 +72,21 @@ private:
 class VkStreamBuffer
 {
 public:
-	VkStreamBuffer(VkBufferManager* buffers, size_t structSize, size_t count);
+	VkStreamBuffer(VkBufferManager* buffers, size_t structSize, size_t count, int regions = 1);
 	~VkStreamBuffer();
 
 	uint32_t NextStreamDataBlock();
-	void Reset() { mStreamDataOffset = 0; }
+	void Reset() { mStreamDataOffset = mRegionStart; }
+
+	// One region per frame in flight, so the CPU never writes data the GPU may still read for the previous frame.
+	void SetRegion(int region) { mRegionStart = (uint32_t)(region % mRegions) * mRegionSize; Reset(); }
 
 	VkHardwareDataBuffer* UniformBuffer = nullptr;
 
 private:
 	uint32_t mBlockSize = 0;
+	uint32_t mRegionSize = 0;
+	uint32_t mRegionStart = 0;
+	int mRegions = 1;
 	uint32_t mStreamDataOffset = 0;
 };

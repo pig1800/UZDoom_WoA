@@ -31,8 +31,14 @@ class VulkanRenderDevice;
 class VkCommandBufferManager
 {
 public:
-	VkCommandBufferManager(VulkanRenderDevice* fb);
+	VkCommandBufferManager(VulkanRenderDevice* fb, int framesInFlight);
 	~VkCommandBufferManager();
+
+	// Frame pipelining: with 2 frame slots the CPU records frame N+1 while the GPU still renders frame N.
+	// At the end of a frame only the previous frame is waited for, so at most one frame is in flight on top
+	// of the one being recorded (no more than one frame of added input latency).
+	int FramesInFlight() const { return (int)mSlots.size(); }
+	int CurrentSlot() const { return mCurrentSlot; }
 
 	void BeginFrame();
 
@@ -82,6 +88,7 @@ public:
 
 private:
 	void FlushCommands(VulkanCommandBuffer** commands, size_t count, bool finish, bool lastsubmit);
+	void WaitForSlot(int slot);
 
 	VulkanRenderDevice* fb = nullptr;
 
@@ -91,10 +98,7 @@ private:
 	std::unique_ptr<VulkanCommandBuffer> mDrawCommands;
 
 	enum { maxConcurrentSubmitCount = 8 };
-	std::unique_ptr<VulkanSemaphore> mSubmitSemaphore[maxConcurrentSubmitCount];
-	std::unique_ptr<VulkanFence> mSubmitFence[maxConcurrentSubmitCount];
-	VkFence mSubmitWaitFences[maxConcurrentSubmitCount];
-	int mNextSubmit = 0;
+	bool mFrameGroupOpen = false; // [diag] vk_frameprofile
 
 	struct TimestampQuery
 	{
@@ -104,8 +108,31 @@ private:
 	};
 
 	enum { MaxTimestampQueries = 100 };
-	std::unique_ptr<VulkanQueryPool> mTimestampQueryPool;
-	int mNextTimestampQuery = 0;
-	std::vector<size_t> mGroupStack;
-	std::vector<TimestampQuery> timeElapsedQueries;
+
+	struct FrameSlot
+	{
+		std::unique_ptr<VulkanSemaphore> SubmitSemaphore[maxConcurrentSubmitCount];
+		std::unique_ptr<VulkanFence> SubmitFence[maxConcurrentSubmitCount];
+		VkFence SubmitWaitFences[maxConcurrentSubmitCount];
+		int NextSubmit = 0;
+
+		// Signalled by the last submit of the frame recorded in this slot. The next frame's first submit waits
+		// on it, so the GPU never overlaps two frames (only the CPU runs ahead).
+		std::unique_ptr<VulkanSemaphore> FrameDoneSemaphore;
+
+		// Objects the GPU may still be using until this slot's fences signal.
+		std::vector<std::unique_ptr<DeleteList>> PendingDeletes;
+
+		std::unique_ptr<VulkanQueryPool> TimestampQueryPool;
+		int NextTimestampQuery = 0;
+		double CpuFrameStart = 0.0; // [diag] vk_frameprofile latency
+		std::vector<size_t> GroupStack;
+		std::vector<TimestampQuery> TimeElapsedQueries;
+	};
+
+	std::vector<FrameSlot> mSlots;
+	int mCurrentSlot = 0;
+	int mStatsSlot = 0;
+	bool mSignalFrameDone = false;
+	VulkanSemaphore* mPendingFrameDoneSemaphore = nullptr;
 };

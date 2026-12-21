@@ -54,17 +54,29 @@ BoneBuffer::BoneBuffer(int pipelineNbr) : mPipelineNbr(pipelineNbr)
 
 BoneBuffer::~BoneBuffer()
 {
-	delete mBuffer;
+	for (int n = 0; n < mPipelineNbr; n++)
+		delete mBufferPipeline[n];
 }
 
 void BoneBuffer::Clear()
 {
 	mIndex = 0;
 
-	mPipelinePos++;
-	mPipelinePos %= mPipelineNbr;
+	if (!mFixedPipelinePos)
+	{
+		mPipelinePos++;
+		mPipelinePos %= mPipelineNbr;
+	}
 
 	mBuffer = mBufferPipeline[mPipelinePos];
+}
+
+void BoneBuffer::SetPipelinePos(int pos)
+{
+	mFixedPipelinePos = true;
+	mPipelinePos = pos % mPipelineNbr;
+	mBuffer = mBufferPipeline[mPipelinePos];
+	mIndex = 0;
 }
 
 int BoneBuffer::UploadBones(const TArray<VSMatrix>& bones)

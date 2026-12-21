@@ -28,6 +28,7 @@ class HWViewpointBuffer
 	IDataBuffer* mBufferPipeline[HW_MAX_PIPELINE_BUFFERS];
 	int mPipelineNbr;
 	int mPipelinePos = 0;
+	bool mFixedPipelinePos = false;
 
 	unsigned int mBufferSize;
 	unsigned int mBlockAlign;
@@ -49,4 +50,9 @@ public:
 	void Set2D(FRenderState &di, int width, int height, int pll = 0);
 	int SetViewpoint(FRenderState &di, HWViewpointUniforms *vp);
 	unsigned int GetBlockSize() const { return mBlockSize; }
+	IDataBuffer* GetBuffer() const { return mBuffer; }
+
+	// For backends that track frames in flight themselves (Vulkan): select the buffer copy for the next
+	// frame explicitly. Clear() then no longer rotates the copies.
+	void SetPipelinePos(int pos);
 };

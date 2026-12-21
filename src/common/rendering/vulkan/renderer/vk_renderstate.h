@@ -40,7 +40,7 @@ class VkRenderState : public FRenderState
 {
 public:
 	VkRenderState(VulkanRenderDevice* fb);
-	virtual ~VkRenderState() = default;
+	virtual ~VkRenderState();
 
 	// Draw commands
 	void ClearScreen() override;
@@ -70,6 +70,7 @@ public:
 	void Bind(int bindingpoint, uint32_t offset);
 	void EndRenderPass();
 	void EndFrame();
+	void FlushDraws(); // emit queued (batched) draws; must happen before any other command goes into the command buffer
 
 protected:
 	void Apply(int dt);
@@ -115,6 +116,27 @@ protected:
 	int mCullMode = 0;
 
 	PushConstants mPushConstants = {};
+
+	// Draw batching (vk_drawbatching): consecutive draws that only differ in their StreamData index (passed as
+	// firstInstance) are queued as indirect draw commands and emitted as one multi-draw when any state changes.
+	void QueueDraw(bool indexed, uint32_t count, uint32_t first, uint32_t instance);
+	uint32_t InstanceIndex() const { return mInstanceDataIndex ? mStreamBufferWriter.DataIndex() : 0; }
+
+	bool mInstanceDataIndex = false;
+	bool mBatching = false;
+	std::unique_ptr<VulkanBuffer> mIndirectBuffer;
+	uint8_t* mIndirectMap = nullptr;
+	uint32_t mIndirectRegionSize = 0;
+	uint32_t mIndirectPos = 0;
+	uint32_t mIndirectEnd = 0;
+	uint32_t mBatchStart = 0;
+	uint32_t mBatchCount = 0;
+	bool mBatchIndexed = false;
+	uint32_t mBatchFirstCount = 0, mBatchFirstFirst = 0, mBatchFirstInstance = 0;
+
+	// Skip vkCmdPushConstants when nothing changed (always the case between batched draws).
+	bool mPushConstantsValid = false;
+	PushConstants mLastPushConstants = {};
 
 	uint32_t mLastViewpointOffset = 0xffffffff;
 	uint32_t mLastMatricesOffset = 0xffffffff;

@@ -25,6 +25,7 @@
 #include <zvulkan/vulkanbuilders.h>
 #include <zvulkan/vulkanswapchain.h>
 #include "vulkan/system/vk_renderdevice.h"
+#include "vulkan/system/vk_commandbuffer.h"
 #include "vulkan/renderer/vk_postprocess.h"
 #include "vk_framebuffer.h"
 
@@ -36,9 +37,17 @@ VkFramebufferManager::VkFramebufferManager(VulkanRenderDevice* fb) : fb(fb)
 	SwapChain = VulkanSwapChainBuilder()
 		.Create(fb->device.get());
 
-	SwapChainImageAvailableSemaphore = SemaphoreBuilder()
-		.DebugName("SwapChainImageAvailableSemaphore")
-		.Create(fb->device.get());
+	for (auto& semaphore : SwapChainImageAvailableSemaphores)
+	{
+		semaphore = SemaphoreBuilder()
+			.DebugName("SwapChainImageAvailableSemaphore")
+			.Create(fb->device.get());
+	}
+}
+
+VulkanSemaphore* VkFramebufferManager::GetImageAvailableSemaphore()
+{
+	return SwapChainImageAvailableSemaphores[fb->GetCommands()->CurrentSlot() % 2].get();
 }
 
 VkFramebufferManager::~VkFramebufferManager()
@@ -69,10 +78,12 @@ void VkFramebufferManager::AcquireImage()
 		}
 	}
 
-	PresentImageIndex = SwapChain->AcquireImage(SwapChainImageAvailableSemaphore.get());
+	PresentImageIndex = SwapChain->AcquireImage(GetImageAvailableSemaphore());
 	if (PresentImageIndex != -1)
 	{
+		fb->GetCommands()->PushGroup("presentcopy"); // [diag] vk_frameprofile
 		fb->GetPostprocess()->DrawPresentTexture(fb->mOutputLetterbox, true, false);
+		fb->GetCommands()->PopGroup();
 	}
 }
 

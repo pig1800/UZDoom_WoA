@@ -141,6 +141,13 @@ public:
 		mCurIndex = mIndex;
 	}
 
+	// For backends that track frames in flight themselves (Vulkan): select the buffer copy for the next frame.
+	void SetPipelinePos(int pos)
+	{
+		mPipelinePos = pos % mPipelineNbr;
+		mVertexBuffer = mVertexBufferPipeline[mPipelinePos];
+	}
+
 	void NextPipelineBuffer()
 	{
 		mPipelinePos++;

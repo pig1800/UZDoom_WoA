@@ -44,7 +44,8 @@ HWViewpointBuffer::HWViewpointBuffer(int pipelineNbr):
 
 HWViewpointBuffer::~HWViewpointBuffer()
 {
-	delete mBuffer;
+	for (int n = 0; n < mPipelineNbr; n++)
+		delete mBufferPipeline[n];
 }
 
 
@@ -120,9 +121,22 @@ void HWViewpointBuffer::Clear()
 	{
 		mLastMappedIndex = UINT_MAX;
 
-		mPipelinePos++;
-		mPipelinePos %= mPipelineNbr;
+		if (!mFixedPipelinePos)
+		{
+			mPipelinePos++;
+			mPipelinePos %= mPipelineNbr;
+		}
 	}
 
 	mBuffer = mBufferPipeline[mPipelinePos];
+}
+
+void HWViewpointBuffer::SetPipelinePos(int pos)
+{
+	mFixedPipelinePos = true;
+	mPipelinePos = pos % mPipelineNbr;
+	mBuffer = mBufferPipeline[mPipelinePos];
+	mUploadIndex = 0;
+	mClipPlaneInfo.Clear();
+	mLastMappedIndex = UINT_MAX;
 }

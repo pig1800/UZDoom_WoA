@@ -142,7 +142,23 @@ void VkHardwareBuffer::SetSubData(size_t offset, size_t size, const void *data)
 {
 	size = max(size, (size_t)16); // For supporting zero byte buffers
 
-	if (mStaging)
+	if (mStaging && fb->GetCommands()->FramesInFlight() > 1)
+	{
+		// With frame pipelining the previous frame's copy out of mStaging may not have executed yet.
+		auto staging = BufferBuilder()
+			.Usage(VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY)
+			.Size(size)
+			.DebugName("VkHardwareBuffer.Staging.SubData")
+			.Create(fb->device.get());
+
+		void* dst = staging->Map(0, size);
+		memcpy(dst, data, size);
+		staging->Unmap();
+
+		fb->GetCommands()->GetTransferCommands()->copyBuffer(staging.get(), mBuffer.get(), 0, offset, size);
+		fb->GetCommands()->TransferDeleteList->Add(std::move(staging));
+	}
+	else if (mStaging)
 	{
 		void *dst = mStaging->Map(offset, size);
 		memcpy(dst, data, size);

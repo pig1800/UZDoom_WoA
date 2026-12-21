@@ -45,7 +45,9 @@ public:
 	std::shared_ptr<VulkanSwapChain> SwapChain;
 	int PresentImageIndex = -1;
 
-	std::unique_ptr<VulkanSemaphore> SwapChainImageAvailableSemaphore;
+	// One per frame slot (frame pipelining): the previous frame's submit may still be waiting on its semaphore.
+	std::unique_ptr<VulkanSemaphore> SwapChainImageAvailableSemaphores[2];
+	VulkanSemaphore* GetImageAvailableSemaphore();
 	std::vector<std::unique_ptr<VulkanSemaphore>> RenderFinishedSemaphores;
 
 private:

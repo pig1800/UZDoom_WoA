@@ -62,7 +62,7 @@ public:
 
 	int GetCurrentPipelineImage() const { return mCurrentPipelineImage; }
 
-	VulkanBuffer* GetAutomaticUniformsBuffer() { return AutomaticUniformsBuffer.get(); }
+	VulkanBuffer* GetAutomaticUniformsBuffer(); // one per frame slot (frame pipelining)
 
 private:
 	void NextEye(int eyeCount);
@@ -71,7 +71,7 @@ private:
 
 	int mCurrentPipelineImage = 0;
 
-	std::unique_ptr<VulkanBuffer> AutomaticUniformsBuffer;
+	std::unique_ptr<VulkanBuffer> AutomaticUniformsBuffer[2];
 
 	friend class VkPPRenderState;
 };

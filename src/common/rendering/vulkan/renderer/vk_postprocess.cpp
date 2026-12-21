@@ -50,11 +50,19 @@ EXTERN_CVAR(Int, gl_dither_bpc)
 VkPostprocess::VkPostprocess(VulkanRenderDevice* fb) : fb(fb)
 {
 	// Create buffer for automatic uniforms (12 bytes: 3 floats)
-	AutomaticUniformsBuffer = BufferBuilder()
-	.Size(16)  // 16 bytes (pad to alignment)
-	.Usage(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU)
-	.DebugName("AutomaticUniformsBuffer")
-	.Create(fb->device.get());
+	for (auto& buffer : AutomaticUniformsBuffer)
+	{
+		buffer = BufferBuilder()
+		.Size(16)  // 16 bytes (pad to alignment)
+		.Usage(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU)
+		.DebugName("AutomaticUniformsBuffer")
+		.Create(fb->device.get());
+	}
+}
+
+VulkanBuffer* VkPostprocess::GetAutomaticUniformsBuffer()
+{
+	return AutomaticUniformsBuffer[fb->GetCommands()->CurrentSlot() % 2].get();
 }
 
 VkPostprocess::~VkPostprocess()
@@ -97,9 +105,10 @@ void VkPostprocess::PostProcessScene(int fixedcm, float flash, const std::functi
 	autoUniforms.InputTimeGame = renderstate.TimeGame;
 	autoUniforms.padding = 0.0f;
 
-	void* data = AutomaticUniformsBuffer->Map(0, sizeof(autoUniforms));
+	VulkanBuffer* uniformsBuffer = GetAutomaticUniformsBuffer();
+	void* data = uniformsBuffer->Map(0, sizeof(autoUniforms));
 	memcpy(data, &autoUniforms, sizeof(autoUniforms));
-	AutomaticUniformsBuffer->Unmap();
+	uniformsBuffer->Unmap();
 
 	hw_postprocess.Pass1(&renderstate, fixedcm, sceneWidth, sceneHeight);
 	SetActiveRenderTarget();

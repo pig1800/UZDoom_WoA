@@ -32,6 +32,7 @@ class FLightBuffer
 	IDataBuffer* mBufferPipeline[HW_MAX_PIPELINE_BUFFERS];
 	int mPipelineNbr;
 	int mPipelinePos = 0;
+	bool mFixedPipelinePos = false;
 
 	bool mBufferType;
 	std::atomic<unsigned int> mIndex;
@@ -60,6 +61,10 @@ public:
 	{
 		return mBuffer;
 	}
+
+	// For backends that track frames in flight themselves (Vulkan): select the buffer copy for the next
+	// frame explicitly. Clear() then no longer rotates the copies.
+	void SetPipelinePos(int pos);
 
 };
 

@@ -52,6 +52,7 @@ class VulkanRenderDevice : public SystemBaseFrameBuffer
 
 public:
 	std::shared_ptr<VulkanDevice> device;
+	bool mSceneGroupOpen = false; // [diag] vk_frameprofile
 
 	VkCommandBufferManager* GetCommands() { return mCommands.get(); }
 	VkShaderManager *GetShaderManager() { return mShaderManager.get(); }
@@ -115,6 +116,20 @@ public:
 
 	bool RaytracingEnabled();
 
+	// Qualcomm Adreno: gets the Adreno-specific workarounds (frame pipelining by default, shader tweaks).
+	bool IsAdreno() const;
+
+	// Frame pipelining (vk_pipelining): requested by the cvar now / actually in use for the current frame.
+	bool FramePipeliningRequested() const;
+
+	// vk_instanceindex (decided at startup): shaders take the per-draw StreamData index from gl_InstanceIndex.
+	// vk_drawbatching: runs of draws that differ only in that index can then go out as one indirect multi-draw.
+	bool UseInstanceDataIndex() const { return mInstanceDataIndex; }
+	bool DrawBatchingRequested() const;
+	bool DrawBatchingActive() const { return mInstanceDataIndex && DrawBatchingRequested(); }
+	bool FramePipeliningActive() const;
+	void OnFrameSlotChanged(int slot);
+
 private:
 	void RenderTextureView(FCanvasTexture* tex, std::function<void(IntRect &)> renderFunc) override;
 	void PrintStartupLog();
@@ -137,6 +152,7 @@ private:
 	VkRenderBuffers *mActiveRenderBuffers = nullptr;
 
 	bool mVSync = false;
+	bool mInstanceDataIndex = false;
 };
 
 class CVulkanError : public CEngineError

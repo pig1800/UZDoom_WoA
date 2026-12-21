@@ -39,12 +39,44 @@
 #include "hwrenderer/data/hw_viewpointbuffer.h"
 #include "hwrenderer/data/shaderuniforms.h"
 
-CVAR(Int, vk_submit_size, 1000, 0);
+// Draws per mid-frame command buffer submit. Each submit ends the render pass, which is expensive on a tiler
+// (and costs ~50 us of CPU on Adreno). -1 = auto: 4000 on Qualcomm Adreno, 1000 elsewhere.
+CVAR(Int, vk_submit_size, -1, 0);
+struct VkDiagCounters { double applies, pipelineBinds, renderPasses, alphaTest, noDepthWrite, stencil, materialBinds, bufferSetBinds, drawCalls, indirectBatches; }; // [diag]
+CVAR(Int, vk_drawbatching_max, 4096, 0) // max draws per indirect multi-draw
+extern VkDiagCounters vkdiag;
+CVAR(Bool, vk_diag_nostencil, false, 0) // [diag] force stencil test off (portals/sky render wrong)
+CVAR(Bool, vk_diag_noalphatest, false, 0) // [diag] force alpha test off
 EXTERN_CVAR(Bool, r_skipmats)
 
 VkRenderState::VkRenderState(VulkanRenderDevice* fb) : fb(fb), mStreamBufferWriter(fb), mMatrixBufferWriter(fb)
 {
 	Reset();
+
+	mInstanceDataIndex = fb->UseInstanceDataIndex();
+	if (mInstanceDataIndex)
+	{
+		// One region of indirect draw commands per frame in flight.
+		mIndirectRegionSize = 65536 * sizeof(VkDrawIndexedIndirectCommand);
+		size_t size = (size_t)mIndirectRegionSize * fb->GetCommands()->FramesInFlight();
+		// Same memory kind as the persistent stream buffers (host visible, preferably device local).
+		mIndirectBuffer = BufferBuilder()
+			.Usage(VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, VMA_MEMORY_USAGE_UNKNOWN, VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT)
+			.MemoryType(
+				VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+				VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+			.Size(size)
+			.DebugName("VkRenderState.IndirectBuffer")
+			.Create(fb->device.get());
+		mIndirectMap = (uint8_t*)mIndirectBuffer->Map(0, size);
+		EndFrame();
+	}
+}
+
+VkRenderState::~VkRenderState()
+{
+	if (mIndirectBuffer)
+		mIndirectBuffer->Unmap();
 }
 
 void VkRenderState::ClearScreen()
@@ -52,7 +84,8 @@ void VkRenderState::ClearScreen()
 	screen->mViewpoints->Set2D(*this, SCREENWIDTH, SCREENHEIGHT);
 	SetColor(0, 0, 0);
 	Apply(DT_TriangleStrip);
-	mCommandBuffer->draw(4, 1, FFlatVertexBuffer::FULLSCREEN_INDEX, 0);
+	FlushDraws();
+	mCommandBuffer->draw(4, 1, FFlatVertexBuffer::FULLSCREEN_INDEX, InstanceIndex());
 }
 
 void VkRenderState::Draw(int dt, int index, int count, bool apply)
@@ -60,7 +93,16 @@ void VkRenderState::Draw(int dt, int index, int count, bool apply)
 	if (apply || mNeedApply)
 		Apply(dt);
 
-	mCommandBuffer->draw(count, 1, index, 0);
+	if (mBatching)
+	{
+		QueueDraw(false, count, index, InstanceIndex());
+	}
+	else
+	{
+		FlushDraws();
+		mCommandBuffer->draw(count, 1, index, InstanceIndex());
+		vkdiag.drawCalls++; // [diag]
+	}
 }
 
 void VkRenderState::DrawIndexed(int dt, int index, int count, bool apply)
@@ -68,7 +110,75 @@ void VkRenderState::DrawIndexed(int dt, int index, int count, bool apply)
 	if (apply || mNeedApply)
 		Apply(dt);
 
-	mCommandBuffer->drawIndexed(count, 1, index, 0, 0);
+	if (mBatching)
+	{
+		QueueDraw(true, count, index, InstanceIndex());
+	}
+	else
+	{
+		FlushDraws();
+		mCommandBuffer->drawIndexed(count, 1, index, 0, InstanceIndex());
+		vkdiag.drawCalls++; // [diag]
+	}
+}
+
+void VkRenderState::QueueDraw(bool indexed, uint32_t count, uint32_t first, uint32_t instance)
+{
+	if (mBatchCount > 0 && (mBatchIndexed != indexed || mBatchCount >= (uint32_t)max(*vk_drawbatching_max, 2)))
+		FlushDraws();
+
+	if (mIndirectPos + sizeof(VkDrawIndexedIndirectCommand) > mIndirectEnd)
+	{
+		// Out of indirect command space for this frame: draw directly.
+		FlushDraws();
+		if (indexed) mCommandBuffer->drawIndexed(count, 1, first, 0, instance);
+		else mCommandBuffer->draw(count, 1, first, instance);
+		vkdiag.drawCalls++; // [diag]
+		return;
+	}
+
+	if (mBatchCount == 0)
+	{
+		mBatchStart = mIndirectPos;
+		mBatchIndexed = indexed;
+		mBatchFirstCount = count;
+		mBatchFirstFirst = first;
+		mBatchFirstInstance = instance;
+	}
+
+	// Both command types are written with the size of the indexed one, so one stride works for both.
+	if (indexed)
+	{
+		VkDrawIndexedIndirectCommand cmd = { count, 1, first, 0, instance };
+		memcpy(mIndirectMap + mIndirectPos, &cmd, sizeof(cmd));
+	}
+	else
+	{
+		VkDrawIndirectCommand cmd = { count, 1, first, instance };
+		memcpy(mIndirectMap + mIndirectPos, &cmd, sizeof(cmd));
+	}
+	mIndirectPos += sizeof(VkDrawIndexedIndirectCommand);
+	mBatchCount++;
+}
+
+void VkRenderState::FlushDraws()
+{
+	if (mBatchCount == 0)
+		return;
+
+	if (mBatchCount == 1)
+	{
+		if (mBatchIndexed) mCommandBuffer->drawIndexed(mBatchFirstCount, 1, mBatchFirstFirst, 0, mBatchFirstInstance);
+		else mCommandBuffer->draw(mBatchFirstCount, 1, mBatchFirstFirst, mBatchFirstInstance);
+	}
+	else
+	{
+		if (mBatchIndexed) mCommandBuffer->drawIndexedIndirect(mIndirectBuffer->buffer, mBatchStart, mBatchCount, sizeof(VkDrawIndexedIndirectCommand));
+		else mCommandBuffer->drawIndirect(mIndirectBuffer->buffer, mBatchStart, mBatchCount, sizeof(VkDrawIndexedIndirectCommand));
+		vkdiag.indirectBatches++; // [diag]
+	}
+	vkdiag.drawCalls++; // [diag]
+	mBatchCount = 0;
 }
 
 bool VkRenderState::SetDepthClamp(bool on)
@@ -183,7 +293,7 @@ void VkRenderState::Apply(int dt)
 	drawcalls.Clock();
 
 	mApplyCount++;
-	if (mApplyCount >= vk_submit_size)
+	if (mApplyCount >= (vk_submit_size > 0 ? *vk_submit_size : (fb->IsAdreno() ? 4000 : 1000)))
 	{
 		fb->GetCommands()->FlushCommands(false);
 		mApplyCount = 0;
@@ -209,6 +319,7 @@ void VkRenderState::ApplyDepthBias()
 {
 	if (mBias.mChanged)
 	{
+		FlushDraws();
 		mCommandBuffer->setDepthBias(mBias.mUnits, 0.0f, mBias.mFactor);
 		mBias.mChanged = false;
 	}
@@ -248,6 +359,9 @@ void VkRenderState::ApplyRenderPass(int dt)
 		pipelineKey.AlphaTest = mAlphaThreshold >= 0.f;
 	}
 
+	if (vk_diag_nostencil) pipelineKey.StencilTest = 0; // [diag]
+	if (vk_diag_noalphatest) pipelineKey.AlphaTest = 0; // [diag]
+
 	// Is this the one we already have?
 	bool inRenderPass = mCommandBuffer;
 	bool changingPipeline = (!inRenderPass) || (pipelineKey != mPipelineKey);
@@ -263,8 +377,19 @@ void VkRenderState::ApplyRenderPass(int dt)
 		BeginRenderPass(mCommandBuffer);
 	}
 
+	// [diag] vk_frameprofile counters
+	{
+		vkdiag.applies++;
+		if (changingPipeline) vkdiag.pipelineBinds++;
+		if (!inRenderPass) vkdiag.renderPasses++;
+		if (pipelineKey.AlphaTest) vkdiag.alphaTest++;
+		if (!pipelineKey.DepthWrite) vkdiag.noDepthWrite++;
+		if (pipelineKey.StencilTest) vkdiag.stencil++;
+	}
+
 	if (changingPipeline)
 	{
+		FlushDraws();
 		mCommandBuffer->bindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, mPassSetup->GetPipeline(pipelineKey));
 		mPipelineKey = pipelineKey;
 	}
@@ -274,6 +399,7 @@ void VkRenderState::ApplyStencilRef()
 {
 	if (mStencilRefChanged)
 	{
+		FlushDraws();
 		mCommandBuffer->setStencilReference(VK_STENCIL_FRONT_AND_BACK, mStencilRef);
 		mStencilRefChanged = false;
 	}
@@ -303,6 +429,7 @@ void VkRenderState::ApplyScissor()
 			scissor.extent.width = mRenderTarget.Width;
 			scissor.extent.height = mRenderTarget.Height;
 		}
+		FlushDraws();
 		mCommandBuffer->setScissor(0, 1, &scissor);
 		mScissorChanged = false;
 	}
@@ -329,6 +456,7 @@ void VkRenderState::ApplyViewport()
 		}
 		viewport.minDepth = mViewportDepthMin;
 		viewport.maxDepth = mViewportDepthMax;
+		FlushDraws();
 		mCommandBuffer->setViewport(0, 1, &viewport);
 		mViewportChanged = false;
 	}
@@ -392,10 +520,19 @@ void VkRenderState::ApplyPushConstants()
 
 	mPushConstants.uLightIndex = mLightIndex;
 	mPushConstants.uBoneIndexBase = mBoneIndexBase;
-	mPushConstants.uDataIndex = mStreamBufferWriter.DataIndex();
+	{ extern FBoolCVarRef vk_diag_nossbo; if (vk_diag_nossbo) { mPushConstants.uLightIndex = -1; mPushConstants.uBoneIndexBase = -1; } } // [diag]
+	// With draw batching the index is passed as firstInstance instead, which keeps the push constants unchanged.
+	mPushConstants.uDataIndex = mInstanceDataIndex ? 0 : mStreamBufferWriter.DataIndex();
 
+	if (mPushConstantsValid && memcmp(&mPushConstants, &mLastPushConstants, sizeof(PushConstants)) == 0)
+		return;
+
+	// All pipeline layouts share the same push constant range, so the values stay valid across pipeline binds.
+	FlushDraws();
 	auto passManager = fb->GetRenderPassManager();
 	mCommandBuffer->pushConstants(passManager->GetPipelineLayout(mPipelineKey.NumTextureLayers), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, (uint32_t)sizeof(PushConstants), &mPushConstants);
+	mLastPushConstants = mPushConstants;
+	mPushConstantsValid = true;
 }
 
 void VkRenderState::ApplyMatrices()
@@ -415,6 +552,7 @@ void VkRenderState::ApplyVertexBuffers()
 		const VkVertexFormat *format = fb->GetRenderPassManager()->GetVertexFormat(vkbuf->VertexFormat);
 		VkBuffer vertexBuffers[2] = { vkbuf->mBuffer->buffer, vkbuf->mBuffer->buffer };
 		VkDeviceSize offsets[] = { mVertexOffsets[0] * format->Stride, mVertexOffsets[1] * format->Stride };
+		FlushDraws();
 		mCommandBuffer->bindVertexBuffers(0, 2, vertexBuffers, offsets);
 		mLastVertexBuffer = mVertexBuffer;
 		mLastVertexOffsets[0] = mVertexOffsets[0];
@@ -423,6 +561,7 @@ void VkRenderState::ApplyVertexBuffers()
 
 	if (mIndexBuffer != mLastIndexBuffer && mIndexBuffer)
 	{
+		FlushDraws();
 		mCommandBuffer->bindIndexBuffer(static_cast<VkHardwareIndexBuffer*>(mIndexBuffer)->mBuffer->buffer, 0, VK_INDEX_TYPE_UINT32);
 		mLastIndexBuffer = mIndexBuffer;
 	}
@@ -439,8 +578,10 @@ void VkRenderState::ApplyMaterial()
 
 		VulkanDescriptorSet* descriptorset = mMaterial.mMaterial ? static_cast<VkMaterial*>(mMaterial.mMaterial)->GetDescriptorSet(mMaterial) : descriptors->GetNullTextureDescriptorSet();
 
+		FlushDraws();
 		mCommandBuffer->bindDescriptorSet(VK_PIPELINE_BIND_POINT_GRAPHICS, fb->GetRenderPassManager()->GetPipelineLayout(mPipelineKey.NumTextureLayers), 0, fb->GetDescriptorSetManager()->GetFixedDescriptorSet());
 		mCommandBuffer->bindDescriptorSet(VK_PIPELINE_BIND_POINT_GRAPHICS, passManager->GetPipelineLayout(mPipelineKey.NumTextureLayers), 2, descriptorset);
+		vkdiag.materialBinds++; // [diag]
 		mMaterial.mChanged = false;
 	}
 }
@@ -455,6 +596,8 @@ void VkRenderState::ApplyHWBufferSet()
 		auto descriptors = fb->GetDescriptorSetManager();
 
 		uint32_t offsets[3] = { mViewpointOffset, matrixOffset, streamDataOffset };
+		vkdiag.bufferSetBinds++; // [diag]
+		FlushDraws();
 		mCommandBuffer->bindDescriptorSet(VK_PIPELINE_BIND_POINT_GRAPHICS, passManager->GetPipelineLayout(mPipelineKey.NumTextureLayers), 0, fb->GetDescriptorSetManager()->GetFixedDescriptorSet());
 		mCommandBuffer->bindDescriptorSet(VK_PIPELINE_BIND_POINT_GRAPHICS, passManager->GetPipelineLayout(mPipelineKey.NumTextureLayers), 1, descriptors->GetHWBufferDescriptorSet(), 3, offsets);
 
@@ -485,12 +628,14 @@ void VkRenderState::BeginFrame()
 {
 	mMaterial.Reset();
 	mApplyCount = 0;
+	mBatching = fb->DrawBatchingActive() && mIndirectBuffer;
 }
 
 void VkRenderState::EndRenderPass()
 {
 	if (mCommandBuffer)
 	{
+		FlushDraws();
 		mCommandBuffer->endRenderPass();
 		mCommandBuffer = nullptr;
 		mPipelineKey = {};
@@ -507,6 +652,12 @@ void VkRenderState::EndFrame()
 {
 	mMatrixBufferWriter.Reset();
 	mStreamBufferWriter.Reset();
+
+	if (mIndirectBuffer)
+	{
+		mIndirectPos = mIndirectRegionSize * (uint32_t)fb->GetCommands()->CurrentSlot();
+		mIndirectEnd = mIndirectPos + mIndirectRegionSize;
+	}
 }
 
 void VkRenderState::EnableDrawBuffers(int count, bool apply)
@@ -576,6 +727,7 @@ void VkRenderState::BeginRenderPass(VulkanCommandBuffer *cmdbuffer)
 
 	mMaterial.mChanged = true;
 	mClearTargets = 0;
+	mPushConstantsValid = false; // possibly a new command buffer
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -592,7 +744,8 @@ void VkRenderStateMolten::Draw(int dt, int index, int count, bool apply)
 		else
 			ApplyVertexBuffers();
 
-		mCommandBuffer->drawIndexed((count - 2) * 3, 1, 0, index, 0);
+		FlushDraws();
+		mCommandBuffer->drawIndexed((count - 2) * 3, 1, 0, index, InstanceIndex());
 
 		mIndexBuffer = oldIndexBuffer;
 	}
@@ -601,6 +754,7 @@ void VkRenderStateMolten::Draw(int dt, int index, int count, bool apply)
 		if (apply || mNeedApply)
 			Apply(dt);
 
-		mCommandBuffer->draw(count, 1, index, 0);
+		FlushDraws();
+		mCommandBuffer->draw(count, 1, index, InstanceIndex());
 	}
 }

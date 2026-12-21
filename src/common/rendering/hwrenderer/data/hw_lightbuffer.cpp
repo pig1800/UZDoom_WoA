@@ -59,17 +59,29 @@ FLightBuffer::FLightBuffer(int pipelineNbr):
 
 FLightBuffer::~FLightBuffer()
 {
-	delete mBuffer;
+	for (int n = 0; n < mPipelineNbr; n++)
+		delete mBufferPipeline[n];
 }
 
 void FLightBuffer::Clear()
 {
 	mIndex = 0;
 
-	mPipelinePos++;
-	mPipelinePos %= mPipelineNbr;
+	if (!mFixedPipelinePos)
+	{
+		mPipelinePos++;
+		mPipelinePos %= mPipelineNbr;
+	}
 
 	mBuffer = mBufferPipeline[mPipelinePos];
+}
+
+void FLightBuffer::SetPipelinePos(int pos)
+{
+	mFixedPipelinePos = true;
+	mPipelinePos = pos % mPipelineNbr;
+	mBuffer = mBufferPipeline[mPipelinePos];
+	mIndex = 0;
 }
 
 int FLightBuffer::UploadLights(FDynLightData &data)

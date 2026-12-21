@@ -367,6 +367,26 @@ static const char *shaderBindings = R"(
 	vec4 noise4(vec4) { return vec4(0); }
 )";
 
+
+#include "printf.h"
+// [diag] vk_diag_nossbo: replace the lights/bones SSBO declarations with constant stubs so shaders
+// do not reference any storage buffer (dynamic lights and GPU bone animation stop working).
+CVAR(Bool, vk_diag_nossbo, false, 0)
+static FString DiagBindings()
+{
+	FString b = shaderBindings;
+	if (!vk_diag_nossbo) return b;
+	ptrdiff_t start = b.IndexOf("// light buffers");
+	ptrdiff_t end = b.IndexOf("// textures");
+	if (start < 0 || end < 0) return b;
+	static bool once = false;
+	if (!once) { once = true; Printf("[vk_diag_nossbo] shader prelude: lights/bones SSBOs replaced with constant stubs\n"); }
+	FString out = b.Left(start);
+	out << "const vec4 lights[1] = vec4[1](vec4(0.0));\nconst mat4 bones[1] = mat4[1](mat4(1.0));\n";
+	out << b.Mid(end);
+	return out;
+}
+
 std::unique_ptr<VulkanShader> VkShaderManager::LoadVertShader(FString shadername, const char *vert_lump, const char *defines)
 {
 	FString code = GetTargetGlslVersion();
@@ -376,10 +396,23 @@ std::unique_ptr<VulkanShader> VkShaderManager::LoadVertShader(FString shadername
 #ifdef NPOT_EMULATION
 	code << "#define NPOT_EMULATION\n";
 #endif
-	code << shaderBindings;
+	code << DiagBindings();
 	if (!fb->device->EnabledFeatures.Features.shaderClipDistance) code << "#define NO_CLIPDISTANCE_SUPPORT\n";
+	if (fb->UseInstanceDataIndex())
+	{
+		// Draw batching: the StreamData index comes from firstInstance instead of the push constant.
+		code << "#define uDataIndex gl_InstanceIndex\n";
+		code << "#define main uzd_vertex_main\n";
+	}
 	code << "#line 1\n";
 	code << LoadPrivateShaderLump(vert_lump).GetChars() << "\n";
+	if (fb->UseInstanceDataIndex())
+	{
+		// Pass the index on to the fragment shader as a flat varying.
+		code << "#undef main\n";
+		code << "layout(location = 14) flat out int vFlatDataIndex;\n";
+		code << "void main() { uzd_vertex_main(); vFlatDataIndex = uDataIndex; }\n";
+	}
 
 	return ShaderBuilder()
 		.Type(ShaderType::Vertex)
@@ -402,7 +435,13 @@ std::unique_ptr<VulkanShader> VkShaderManager::LoadFragShader(FString shadername
 #ifdef NPOT_EMULATION
 	code << "#define NPOT_EMULATION\n";
 #endif
-	code << shaderBindings;
+	code << DiagBindings();
+	if (fb->UseInstanceDataIndex())
+	{
+		// Draw batching: the StreamData index comes from the vertex shader (gl_InstanceIndex) as a flat varying.
+		code << "layout(location = 14) flat in int vFlatDataIndex;\n";
+		code << "#define uDataIndex vFlatDataIndex\n";
+	}
 	FString placeholder = "\n";
 
 	if (!fb->device->EnabledFeatures.Features.shaderClipDistance) code << "#define NO_CLIPDISTANCE_SUPPORT\n";

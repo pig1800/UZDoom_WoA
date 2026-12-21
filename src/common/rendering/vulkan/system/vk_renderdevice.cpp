@@ -59,6 +59,9 @@ FString JitCaptureStackTrace(int framesToSkip, bool includeNativeFrames, int max
 EXTERN_CVAR(Int, gl_tonemap)
 EXTERN_CVAR(Int, screenblocks)
 EXTERN_CVAR(Bool, cl_capfps)
+#ifndef NO_SWRENDERER
+EXTERN_CVAR(Int, vid_rendermode)
+#endif
 
 CVAR(Bool, vk_raytrace, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 
@@ -77,6 +80,39 @@ CUSTOM_CVAR(Int, vk_device, 0, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR_NOINITCAL
 {
 	Printf("This won't take effect until " GAMENAME " is restarted.\n");
 }
+
+// Frame pipelining: let the CPU record frame N+1 while the GPU renders frame N (at most one frame of added
+// latency). -1 = auto (Qualcomm Adreno only), 0 = off (CPU and GPU run serially), 1 = on.
+// Turning it off takes effect immediately; turning it on needs a restart if the game was started with it off.
+CUSTOM_CVAR(Int, vk_pipelining, -1, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR_NOINITCALL)
+{
+	if (self < -1 || self > 1)
+	{
+		self = -1;
+		return;
+	}
+	auto vkfb = screen && screen->IsVulkan() ? static_cast<VulkanRenderDevice*>(screen) : nullptr;
+	if (vkfb && vkfb->GetCommands() && vkfb->GetCommands()->FramesInFlight() < 2 && vkfb->FramePipeliningRequested())
+		Printf("Enabling frame pipelining won't take effect until " GAMENAME " is restarted.\n");
+}
+
+// Per-draw data index via firstInstance (gl_InstanceIndex) instead of a push constant. Push constants then rarely
+// change, so most vkCmdPushConstants calls are skipped; on Adreno the shaders also run slightly faster.
+// -1 = auto (Qualcomm Adreno only), 0 = off, 1 = on. Takes effect after a restart (shaders are built at startup).
+CUSTOM_CVAR(Int, vk_instanceindex, -1, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR_NOINITCALL)
+{
+	if (self < -1 || self > 1)
+	{
+		self = -1;
+		return;
+	}
+	Printf("This won't take effect until " GAMENAME " is restarted.\n");
+}
+
+// Draw batching: merge consecutive draws that only differ in their per-draw data into one indirect multi-draw.
+// Needs vk_instanceindex. Cuts CPU time spent in the driver, but on Adreno X2 any indirect draw in a render pass
+// costs about as much GPU time as it saves CPU time, so it is off by default. 0 = off, 1 = on (immediate).
+CVAR(Bool, vk_drawbatching, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 
 CCMD(vk_listdevices)
 {
@@ -114,6 +150,7 @@ VulkanRenderDevice::VulkanRenderDevice(void *hMonitor, bool fullscreen, std::sha
 {
 	VulkanDeviceBuilder builder;
 	builder.OptionalRayQuery();
+	builder.OptionalExtension(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME); // [diag] vk_frameprofile latency
 	builder.Surface(surface);
 	builder.SelectDevice(vk_device);
 	SupportedDevices = builder.FindDevices(surface->Instance);
@@ -158,15 +195,26 @@ void VulkanRenderDevice::InitializeState()
 	case 0x1002: vendorstring = "ATI Technologies Inc.";     break;
 	case 0x10DE: vendorstring = "NVIDIA Corporation";  break;
 	case 0x8086: vendorstring = "Intel";   break;
+	case 0x5143: vendorstring = "Qualcomm"; break;
 	default:     vendorstring = "Unknown"; break;
 	}
+
+	// Pipelined buffers are allocated at startup; with a single frame slot everything runs serially as before.
+	int framesInFlight = FramePipeliningRequested() ? 2 : 1;
+	mPipelineNbr = framesInFlight;
+	if (framesInFlight > 1)
+		Printf("Vulkan frame pipelining enabled (vk_pipelining %d%s)\n", *vk_pipelining, IsAdreno() ? ", Adreno" : "");
+
+	mInstanceDataIndex = (vk_instanceindex > 0 || (vk_instanceindex < 0 && IsAdreno())) && device->EnabledFeatures.Features.drawIndirectFirstInstance && device->EnabledFeatures.Features.multiDrawIndirect;
+	if (mInstanceDataIndex)
+		Printf("Vulkan per-draw data via instance index enabled (vk_instanceindex %d%s)\n", *vk_instanceindex, IsAdreno() ? ", Adreno" : "");
 
 	hwcaps = RFL_SHADER_STORAGE_BUFFER | RFL_BUFFER_STORAGE;
 	glslversion = 4.50f;
 	uniformblockalignment = (unsigned int)device->PhysicalDevice.Properties.Properties.limits.minUniformBufferOffsetAlignment;
 	maxuniformblock = device->PhysicalDevice.Properties.Properties.limits.maxUniformBufferRange;
 
-	mCommands.reset(new VkCommandBufferManager(this));
+	mCommands.reset(new VkCommandBufferManager(this, framesInFlight));
 
 	mSamplerManager.reset(new VkSamplerManager(this));
 	mTextureManager.reset(new VkTextureManager(this));
@@ -183,11 +231,13 @@ void VulkanRenderDevice::InitializeState()
 	mRenderPassManager.reset(new VkRenderPassManager(this));
 	mRaytrace.reset(new VkRaytrace(this));
 
-	mVertexData = new FFlatVertexBuffer(GetWidth(), GetHeight());
+	mVertexData = new FFlatVertexBuffer(GetWidth(), GetHeight(), mPipelineNbr);
 	mSkyData = new FSkyVertexBuffer;
-	mViewpoints = new HWViewpointBuffer;
-	mLights = new FLightBuffer();
-	mBones = new BoneBuffer();
+	mViewpoints = new HWViewpointBuffer(mPipelineNbr);
+	mLights = new FLightBuffer(mPipelineNbr);
+	mBones = new BoneBuffer(mPipelineNbr);
+	if (framesInFlight > 1)
+		OnFrameSlotChanged(mCommands->CurrentSlot()); // tie the buffer copies to the command buffer frame slots
 
 	mShaderManager.reset(new VkShaderManager(this));
 	mDescriptorSetManager->Init();
@@ -261,6 +311,7 @@ void VulkanRenderDevice::RenderTextureView(FCanvasTexture* tex, std::function<vo
 
 void VulkanRenderDevice::PostProcessScene(bool swscene, int fixedcm, float flash, const std::function<void()> &afterBloomDrawEndScene2D)
 {
+	if (mSceneGroupOpen) { mCommands->PopGroup(); mSceneGroupOpen = false; } // [diag] end "scene"
 	if (!swscene) mPostprocess->BlitSceneToPostprocess(); // Copy the resulting scene to the current post process texture
 	mPostprocess->PostProcessScene(fixedcm, flash, afterBloomDrawEndScene2D);
 }
@@ -540,6 +591,8 @@ void VulkanRenderDevice::SetSaveBuffers(bool yes)
 void VulkanRenderDevice::ImageTransitionScene(bool unknown)
 {
 	mPostprocess->ImageTransitionScene(unknown);
+	mCommands->PushGroup("scene"); // [diag] vk_frameprofile: main 3D scene (popped in PostProcessScene)
+	mSceneGroupOpen = true;
 }
 
 FRenderState* VulkanRenderDevice::RenderState()
@@ -555,6 +608,44 @@ void VulkanRenderDevice::AmbientOccludeScene(float m5)
 void VulkanRenderDevice::SetSceneRenderTarget(bool useSSAO)
 {
 	mRenderState->SetRenderTarget(&GetBuffers()->SceneColor, GetBuffers()->SceneDepthStencil.View.get(), GetBuffers()->GetWidth(), GetBuffers()->GetHeight(), VK_FORMAT_R16G16B16A16_SFLOAT, GetBuffers()->GetSceneSamples());
+}
+
+bool VulkanRenderDevice::IsAdreno() const
+{
+	return device->PhysicalDevice.Properties.Properties.vendorID == 0x5143;
+}
+
+bool VulkanRenderDevice::FramePipeliningRequested() const
+{
+	return vk_pipelining > 0 || (vk_pipelining < 0 && IsAdreno());
+}
+
+bool VulkanRenderDevice::DrawBatchingRequested() const
+{
+	return vk_drawbatching;
+}
+
+bool VulkanRenderDevice::FramePipeliningActive() const
+{
+	// The software renderers write their output into a mapped texture each frame: keep those serial.
+#ifndef NO_SWRENDERER
+	if (vid_rendermode != 4)
+		return false;
+#endif
+	return mCommands && mCommands->FramesInFlight() > 1 && FramePipeliningRequested();
+}
+
+void VulkanRenderDevice::OnFrameSlotChanged(int slot)
+{
+	// Everything the CPU writes for the next frame must not be what the GPU may still read for the current one.
+	mVertexData->SetPipelinePos(slot);
+	mViewpoints->SetPipelinePos(slot);
+	mLights->SetPipelinePos(slot);
+	mBones->SetPipelinePos(slot);
+	mBufferManager->MatrixBuffer->SetRegion(slot);
+	mBufferManager->StreamBuffer->SetRegion(slot);
+	if (mRenderState)
+		mRenderState->EndFrame(); // resets the stream/matrix writers into the new region
 }
 
 bool VulkanRenderDevice::RaytracingEnabled()

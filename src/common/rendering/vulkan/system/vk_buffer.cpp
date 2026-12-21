@@ -22,6 +22,8 @@
 
 #include "vk_buffer.h"
 #include "vk_hwbuffer.h"
+#include "vk_renderdevice.h"
+#include "vk_commandbuffer.h"
 #include "vulkan/renderer/vk_streambuffer.h"
 #include "hwrenderer/data/shaderuniforms.h"
 
@@ -35,8 +37,9 @@ VkBufferManager::~VkBufferManager()
 
 void VkBufferManager::Init()
 {
-	MatrixBuffer.reset(new VkStreamBuffer(this, sizeof(MatricesUBO), 50000));
-	StreamBuffer.reset(new VkStreamBuffer(this, sizeof(StreamUBO), 300));
+	int regions = fb->GetCommands()->FramesInFlight();
+	MatrixBuffer.reset(new VkStreamBuffer(this, sizeof(MatricesUBO), 50000, regions));
+	StreamBuffer.reset(new VkStreamBuffer(this, sizeof(StreamUBO), 300, regions));
 
 	CreateFanToTrisIndexBuffer();
 }
@@ -109,12 +112,14 @@ void VkBufferManager::CreateFanToTrisIndexBuffer()
 
 /////////////////////////////////////////////////////////////////////////////
 
-VkStreamBuffer::VkStreamBuffer(VkBufferManager* buffers, size_t structSize, size_t count)
+VkStreamBuffer::VkStreamBuffer(VkBufferManager* buffers, size_t structSize, size_t count, int regions)
 {
 	mBlockSize = static_cast<uint32_t>((structSize + screen->uniformblockalignment - 1) / screen->uniformblockalignment * screen->uniformblockalignment);
+	mRegionSize = mBlockSize * (uint32_t)count;
+	mRegions = std::max(regions, 1);
 
 	UniformBuffer = (VkHardwareDataBuffer*)buffers->CreateDataBuffer(-1, false, false);
-	UniformBuffer->SetData(mBlockSize * count, nullptr, BufferUsageType::Persistent);
+	UniformBuffer->SetData((size_t)mRegionSize * mRegions, nullptr, BufferUsageType::Persistent);
 }
 
 VkStreamBuffer::~VkStreamBuffer()
@@ -125,9 +130,9 @@ VkStreamBuffer::~VkStreamBuffer()
 uint32_t VkStreamBuffer::NextStreamDataBlock()
 {
 	mStreamDataOffset += mBlockSize;
-	if (mStreamDataOffset + (size_t)mBlockSize >= UniformBuffer->Size())
+	if (mStreamDataOffset + (size_t)mBlockSize >= (size_t)mRegionStart + mRegionSize)
 	{
-		mStreamDataOffset = 0;
+		mStreamDataOffset = mRegionStart;
 		return 0xffffffff;
 	}
 	return mStreamDataOffset;
