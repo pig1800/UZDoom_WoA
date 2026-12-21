@@ -254,8 +254,13 @@ std::unique_ptr<VulkanPipeline> VkRenderPassSetup::CreatePipeline(const VkPipeli
 	{
 		program = fb->GetShaderManager()->Get(key.EffectState, key.AlphaTest, PassKey.DrawBuffers > 1 ? GBUFFER_PASS : NORMAL_PASS);
 	}
-	builder.AddVertexShader(program->vert.get());
-	builder.AddFragmentShader(program->frag.get());
+	// vk_unlitvariants: specialization constant 0 (uzd_NoDynLights) compiles the dynamic light code out
+	static const VkBool32 noDynLightsValue = VK_TRUE;
+	static const VkSpecializationMapEntry noDynLightsEntry = { 0, 0, sizeof(VkBool32) };
+	static const VkSpecializationInfo noDynLights = { 1, &noDynLightsEntry, sizeof(VkBool32), &noDynLightsValue };
+	const VkSpecializationInfo* specialization = key.NoDynLights ? &noDynLights : nullptr;
+	builder.AddVertexShader(program->vert.get(), specialization);
+	builder.AddFragmentShader(program->frag.get(), specialization);
 
 	const VkVertexFormat &vfmt = *fb->GetRenderPassManager()->GetVertexFormat(key.VertexFormat);
 

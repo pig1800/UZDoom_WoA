@@ -109,6 +109,20 @@ CUSTOM_CVAR(Int, vk_instanceindex, -1, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR_N
 	Printf("This won't take effect until " GAMENAME " is restarted.\n");
 }
 
+// Pipelines without the dynamic light code for draws that have no dynamic lights (uLightIndex < 0), selected
+// through a specialization constant. On Adreno the mere presence of the light loop in UZDoom's fragment shaders
+// costs ~400 ns of GPU time per draw plus a lot of per-pixel throughput, even when the branch is never taken.
+// -1 = auto (Qualcomm Adreno only), 0 = off, 1 = on. Takes effect after a restart (changes the shader prelude).
+CUSTOM_CVAR(Int, vk_unlitvariants, -1, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR_NOINITCALL)
+{
+	if (self < -1 || self > 1)
+	{
+		self = -1;
+		return;
+	}
+	Printf("This won't take effect until " GAMENAME " is restarted.\n");
+}
+
 // Draw batching: merge consecutive draws that only differ in their per-draw data into one indirect multi-draw.
 // Needs vk_instanceindex. Cuts CPU time spent in the driver, but on Adreno X2 any indirect draw in a render pass
 // costs about as much GPU time as it saves CPU time, so it is off by default. 0 = off, 1 = on (immediate).
@@ -204,6 +218,10 @@ void VulkanRenderDevice::InitializeState()
 	mPipelineNbr = framesInFlight;
 	if (framesInFlight > 1)
 		Printf("Vulkan frame pipelining enabled (vk_pipelining %d%s)\n", *vk_pipelining, IsAdreno() ? ", Adreno" : "");
+
+	mUnlitVariants = vk_unlitvariants > 0 || (vk_unlitvariants < 0 && IsAdreno());
+	if (mUnlitVariants)
+		Printf("Vulkan unlit pipeline variants enabled (vk_unlitvariants %d%s)\n", *vk_unlitvariants, IsAdreno() ? ", Adreno" : "");
 
 	mInstanceDataIndex = (vk_instanceindex > 0 || (vk_instanceindex < 0 && IsAdreno())) && device->EnabledFeatures.Features.drawIndirectFirstInstance && device->EnabledFeatures.Features.multiDrawIndirect;
 	if (mInstanceDataIndex)

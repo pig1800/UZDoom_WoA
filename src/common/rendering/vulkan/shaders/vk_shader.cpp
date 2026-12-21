@@ -372,9 +372,18 @@ static const char *shaderBindings = R"(
 // [diag] vk_diag_nossbo: replace the lights/bones SSBO declarations with constant stubs so shaders
 // do not reference any storage buffer (dynamic lights and GPU bone animation stop working).
 CVAR(Bool, vk_diag_nossbo, false, 0)
-static FString DiagBindings()
+// Bindings prelude for all scene shaders. unlitVariants (vk_unlitvariants): route uLightIndex through
+// specialization constant 0, so pipelines for draws without dynamic lights can be created with the
+// dynamic light code compiled out (see VkRenderPassSetup::CreatePipeline).
+static FString DiagBindings(bool unlitVariants)
 {
 	FString b = shaderBindings;
+	if (unlitVariants)
+	{
+		b.Substitute("int uLightIndex;", "int uLightIndexPC;");
+		b << "\n\tlayout(constant_id = 0) const bool uzd_NoDynLights = false;\n";
+		b << "\t#define uLightIndex (uzd_NoDynLights ? -1 : uLightIndexPC)\n";
+	}
 	if (!vk_diag_nossbo) return b;
 	ptrdiff_t start = b.IndexOf("// light buffers");
 	ptrdiff_t end = b.IndexOf("// textures");
@@ -419,7 +428,7 @@ std::unique_ptr<VulkanShader> VkShaderManager::LoadVertShader(FString shadername
 #ifdef NPOT_EMULATION
 	code << "#define NPOT_EMULATION\n";
 #endif
-	code << DiagBindings();
+	code << DiagBindings(fb->UseUnlitVariants());
 	if (!fb->device->EnabledFeatures.Features.shaderClipDistance) code << "#define NO_CLIPDISTANCE_SUPPORT\n";
 	if (fb->UseInstanceDataIndex())
 	{
@@ -459,7 +468,7 @@ std::unique_ptr<VulkanShader> VkShaderManager::LoadFragShader(FString shadername
 #ifdef NPOT_EMULATION
 	code << "#define NPOT_EMULATION\n";
 #endif
-	code << DiagBindings();
+	code << DiagBindings(fb->UseUnlitVariants());
 	if (fb->UseInstanceDataIndex())
 	{
 		// Draw batching: the StreamData index comes from the vertex shader (gl_InstanceIndex) as a flat varying.

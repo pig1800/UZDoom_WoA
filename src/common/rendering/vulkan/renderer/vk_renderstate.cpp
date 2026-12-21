@@ -359,6 +359,8 @@ void VkRenderState::ApplyRenderPass(int dt)
 		pipelineKey.AlphaTest = mAlphaThreshold >= 0.f;
 	}
 
+	pipelineKey.NoDynLights = fb->UseUnlitVariants() && mLightIndex < 0;
+
 	if (vk_diag_nostencil) pipelineKey.StencilTest = 0; // [diag]
 	if (vk_diag_noalphatest) pipelineKey.AlphaTest = 0; // [diag]
 

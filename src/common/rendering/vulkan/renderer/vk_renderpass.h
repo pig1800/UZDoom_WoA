@@ -54,6 +54,7 @@ public:
 	int VertexFormat;
 	int DrawType;
 	int NumTextureLayers;
+	int NoDynLights; // vk_unlitvariants: specialize the shaders without the dynamic light code
 
 	bool operator<(const VkPipelineKey &other) const { return memcmp(this, &other, sizeof(VkPipelineKey)) < 0; }
 	bool operator==(const VkPipelineKey &other) const { return memcmp(this, &other, sizeof(VkPipelineKey)) == 0; }
