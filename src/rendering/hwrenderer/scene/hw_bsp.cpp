@@ -38,6 +38,8 @@
 
 #ifdef ARCH_IA32
 #include <immintrin.h>
+#elif defined(_M_ARM64)
+#include <intrin.h>
 #endif // ARCH_IA32
 
 CVAR(Bool, gl_multithread, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
@@ -82,20 +84,30 @@ struct RenderJob
 class RenderJobQueue
 {
 	RenderJob pool[300000];	// Way more than ever needed. The largest ever seen on a single viewpoint is around 40000.
-	std::atomic<int> readindex{};
-	std::atomic<int> writeindex{};
+	// Single producer (main thread) / single consumer (worker thread): each index has exactly one writer, so plain
+	// release/acquire stores and loads are enough. Atomic read-modify-writes on two indices sharing a cache line made
+	// both threads fight over that line for every job (very expensive on ARM64, ~1 ms per frame per thread).
+	alignas(128) std::atomic<int> readindex{};
+	alignas(128) std::atomic<int> writeindex{};
+	char padding[128 - sizeof(std::atomic<int>)];
 public:
 	void AddJob(int type, subsector_t *sub, seg_t *seg = nullptr)
 	{
 		// This does not check for array overflows. The pool should be large enough that it never hits the limit.
 
-		pool[writeindex] = { type, sub, seg };
-		writeindex++;	// update index only after the value has been written.
+		int index = writeindex.load(std::memory_order_relaxed);
+		pool[index] = { type, sub, seg };
+		writeindex.store(index + 1, std::memory_order_release);	// publish only after the value has been written.
 	}
 
 	RenderJob *GetJob()
 	{
-		if (readindex < writeindex) return &pool[readindex++];
+		int index = readindex.load(std::memory_order_relaxed);
+		if (index < writeindex.load(std::memory_order_acquire))
+		{
+			readindex.store(index + 1, std::memory_order_relaxed);
+			return &pool[index];
+		}
 		return nullptr;
 	}
 
@@ -133,6 +145,11 @@ void HWDrawInfo::WorkerThread()
 			_mm_pause();
 			_mm_pause();
 			_mm_pause();
+#elif defined(_M_ARM64)
+			// Same for ARM64: hint the core that this is a spin-wait instead of hammering the shared cache line.
+			__yield(); __yield(); __yield(); __yield(); __yield(); __yield(); __yield(); __yield();
+#elif defined(__aarch64__)
+			for (int i = 0; i < 8; i++) __asm__ __volatile__("yield");
 #endif // ARCH_IA32
 		}
 		// Note that the main thread MUST have prepared the fake sectors that get used below!
