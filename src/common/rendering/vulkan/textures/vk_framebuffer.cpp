@@ -57,8 +57,16 @@ VkFramebufferManager::~VkFramebufferManager()
 void VkFramebufferManager::AcquireImage()
 {
 	bool exclusiveFullscreen = fb->IsFullscreen() && vk_exclusivefullscreen;
+	auto commands = fb->GetCommands();
 	if (SwapChain->Lost() || fb->GetClientWidth() != CurrentWidth || fb->GetClientHeight() != CurrentHeight || fb->GetVSync() != CurrentVSync || CurrentHdr != vk_hdr || CurrentExclusiveFullscreen != exclusiveFullscreen)
 	{
+		commands->LogEvent("recreate", fb->GetClientWidth(), fb->GetClientHeight());
+
+		// With frame pipelining the previous frame may still be rendering into a swapchain image, and its present
+		// may still be waiting for a RenderFinishedSemaphore. Let the GPU finish before destroying any of that.
+		if (commands->FramesInFlight() > 1)
+			vkDeviceWaitIdle(fb->device->device);
+
 		Framebuffers.clear();
 
 		CurrentWidth = fb->GetClientWidth();
@@ -78,7 +86,9 @@ void VkFramebufferManager::AcquireImage()
 		}
 	}
 
-	PresentImageIndex = SwapChain->AcquireImage(GetImageAvailableSemaphore());
+	PresentImageIndex = SwapChain->AcquireImage(GetImageAvailableSemaphore(), commands->GetAcquireFence());
+	commands->SetAcquireFenceUsed(PresentImageIndex != -1);
+	commands->LogEvent("acquire", PresentImageIndex, (int)SwapChain->Lost());
 	if (PresentImageIndex != -1)
 	{
 		fb->GetCommands()->PushGroup("presentcopy"); // [diag] vk_frameprofile
@@ -90,5 +100,8 @@ void VkFramebufferManager::AcquireImage()
 void VkFramebufferManager::QueuePresent()
 {
 	if (PresentImageIndex != -1)
+	{
 		SwapChain->QueuePresent(PresentImageIndex, RenderFinishedSemaphores[PresentImageIndex].get());
+		fb->GetCommands()->LogEvent("present", PresentImageIndex, (int)SwapChain->Lost());
+	}
 }

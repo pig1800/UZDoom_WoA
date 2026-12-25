@@ -54,6 +54,11 @@ public:
 	void PopGroup();
 	void UpdateGpuStats();
 
+	// Hang watchdog (vk_hangwatch): fence waits time out, report what the GPU is stuck on, then keep waiting.
+	VulkanFence* GetAcquireFence();
+	void SetAcquireFenceUsed(bool used);
+	void LogEvent(const char* what, int a = 0, int b = 0);
+
 	class DeleteList
 	{
 	public:
@@ -89,6 +94,8 @@ public:
 private:
 	void FlushCommands(VulkanCommandBuffer** commands, size_t count, bool finish, bool lastsubmit);
 	void WaitForSlot(int slot);
+	void WaitFences(uint32_t count, const VkFence* fences, const char* what, int slot);
+	void ReportHang(const char* what, int slot, double waitedMs, bool final);
 
 	VulkanRenderDevice* fb = nullptr;
 
@@ -128,6 +135,13 @@ private:
 		double CpuFrameStart = 0.0; // [diag] vk_frameprofile latency
 		std::vector<size_t> GroupStack;
 		std::vector<TimestampQuery> TimeElapsedQueries;
+
+		// [hangwatch] Signalled together with the image-available semaphore, so a stuck frame shows whether
+		// the presentation engine ever released the swapchain image.
+		std::unique_ptr<VulkanFence> AcquireFence;
+		bool AcquireFenceUsed = false;
+		uint64_t FrameNumber = 0;
+		int PresentSubmit = -1; // index of the submit that waits for the swapchain image
 	};
 
 	std::vector<FrameSlot> mSlots;
@@ -135,4 +149,10 @@ private:
 	int mStatsSlot = 0;
 	bool mSignalFrameDone = false;
 	VulkanSemaphore* mPendingFrameDoneSemaphore = nullptr;
+
+	struct HangEvent { uint64_t frame; double time; const char* what; int a, b; };
+	enum { NumHangEvents = 48 };
+	HangEvent mEvents[NumHangEvents] = {};
+	unsigned mEventPos = 0;
+	uint64_t mFrameNumber = 0;
 };
