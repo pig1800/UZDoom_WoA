@@ -230,6 +230,14 @@ void VkCommandBufferManager::FlushCommands(bool finish, bool lastsubmit, bool up
 
 		current_rendered_commandbuffers += (int)count;
 	}
+	else if (lastsubmit && mSlots[mCurrentSlot].NextSubmit > 0)
+	{
+		// Nothing left to submit, but the previous submit signalled the chain semaphore (e.g. the split present
+		// when no swapchain image could be acquired). A binary semaphore must not be signalled again while
+		// still signalled, so consume it with an empty submit (which also signals frame done and the fence).
+		LogEvent("emptysub", mCurrentSlot, mSlots[mCurrentSlot].NextSubmit);
+		FlushCommands(nullptr, 0, finish, lastsubmit);
+	}
 }
 
 void VkCommandBufferManager::WaitForSlot(int index)

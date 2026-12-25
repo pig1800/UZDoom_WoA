@@ -31,6 +31,7 @@
 
 CVAR(Bool, vk_hdr, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG);
 CVAR(Bool, vk_exclusivefullscreen, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG);
+CVAR(Int, vk_diag_skipacquire, 0, 0) // [diag]
 
 VkFramebufferManager::VkFramebufferManager(VulkanRenderDevice* fb) : fb(fb)
 {
@@ -84,6 +85,14 @@ void VkFramebufferManager::AcquireImage()
 				.DebugName("RenderFinishedSemaphore")
 				.Create(fb->device.get()));
 		}
+	}
+
+	static int skipCounter = 0; // [diag] vk_diag_skipacquire: behave as if no image could be acquired every Nth frame
+	if (vk_diag_skipacquire > 0 && ++skipCounter % *vk_diag_skipacquire == 0)
+	{
+		PresentImageIndex = -1;
+		commands->LogEvent("skipacq");
+		return;
 	}
 
 	PresentImageIndex = SwapChain->AcquireImage(GetImageAvailableSemaphore(), commands->GetAcquireFence());

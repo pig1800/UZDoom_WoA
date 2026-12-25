@@ -124,9 +124,9 @@ CUSTOM_CVAR(Int, vk_unlitvariants, -1, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR_N
 }
 
 // Draw batching: merge consecutive draws that only differ in their per-draw data into one indirect multi-draw
-// (needs vk_instanceindex). Saves CPU time in the driver. -1 = auto: on for Qualcomm Adreno when the unlit
-// pipeline variants are active (with the dynamic light code present, indirect draws cost as much GPU time as
-// they save CPU time); 0 = off; 1 = on. Takes effect at the next frame.
+// (needs vk_instanceindex). Saves CPU time in the driver. -1 = auto: off; 0 = off; 1 = on. Takes effect at the
+// next frame. Not enabled automatically on Qualcomm Adreno: the GPU can get stuck in a batched frame forever
+// (busy, preemptible, no TDR), driver 512.863 on X2-90; reproduced 4/4 within a minute with vk_submit_size 50.
 CVAR(Int, vk_batchdraws, -1, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 
 CCMD(vk_listdevices)
@@ -641,9 +641,7 @@ bool VulkanRenderDevice::FramePipeliningRequested() const
 
 bool VulkanRenderDevice::DrawBatchingRequested() const
 {
-	if (vk_batchdraws >= 0)
-		return vk_batchdraws > 0;
-	return IsAdreno() && mUnlitVariants;
+	return vk_batchdraws > 0;
 }
 
 bool VulkanRenderDevice::FramePipeliningActive() const
